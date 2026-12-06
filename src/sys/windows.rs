@@ -1,6 +1,6 @@
 //! Windows: drives C:\, D:\... with their labels, sizes rounded up to the
-//! cluster (Explorer's "size on disk", near enough), Explorer, the Recycle
-//! Bin. Junctions and symbolic links are not folders to the scan (no loops,
+//! cluster (Explorer's "size on disk", near enough; cloud files that are
+//! not downloaded take nothing), Explorer, the Recycle Bin. Junctions and symbolic links are not folders to the scan (no loops,
 //! no counting a folder twice), and hard links are not detected (counted at
 //! each link).
 
@@ -11,6 +11,9 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_OFFLINE;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_RECALL_ON_OPEN;
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
@@ -30,8 +33,13 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(PathBuf::from)
 }
 
+/// What a file takes on this disk. A placeholder of a cloud file (OneDrive
+/// "Files On-Demand", Dropbox, iCloud) reports the full size, but its data
+/// is downloaded only when opened: it takes nothing, and deleting it frees
+/// nothing here. The attributes come with the directory listing.
 pub fn disk_size(meta: &std::fs::Metadata) -> u64 {
-    if meta.is_dir() { 0 } else { meta.file_size().div_ceil(CLUSTER) * CLUSTER }
+    let not_here = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
+    if meta.is_dir() || meta.file_attributes() & not_here != 0 { 0 } else { meta.file_size().div_ceil(CLUSTER) * CLUSTER }
 }
 
 pub fn link_key(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {

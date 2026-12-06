@@ -28,8 +28,10 @@ check, swap, restart); `DISKMAP_NO_UPDATE=1` turns that off.
   permanently. Both removals ask first, run in the background, and update
   the sizes without a new scan. The folder being viewed, home, the root of
   a disk and mount points cannot be removed.
-- On Windows, sizes are rounded up to the 4 KiB cluster, junctions and
-  symbolic links are not entered, and hard links are counted at each link.
+- On Windows, sizes are rounded up to the 4 KiB cluster, cloud files that
+  are not downloaded (OneDrive Files On-Demand and the like) take nothing,
+  junctions and symbolic links are not entered, and hard links are counted
+  at each link.
 
 ## Building
 
