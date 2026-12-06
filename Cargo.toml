@@ -1,0 +1,41 @@
+[package]
+name = "diskmap"
+version = "0.1.0"
+edition = "2024"
+description = "Disk usage analyzer for Linux (Hyprland) and Windows: folders as rings by size, with a sorted list; open, copy, trash or delete from it"
+license = "MIT"
+
+[dependencies]
+egui = { version = "0.38", features = ["default_fonts"] }
+# The Quickshell bar's colors and font (defaults on Windows)
+egui-theme = { path = "../egui-theme" }
+rayon = "1"
+log = "0.4"
+env_logger = "0.11"
+
+# Updates from the GitHub releases
+# The system's TLS (SChannel on Windows, OpenSSL on Linux): nothing to build.
+ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
+serde_json = "1"
+sha2 = "0.10"
+self-replace = "1"
+
+# Linux: egui on Wayland, the engine shared with launcher, stickynotes and
+# notifications
+[target.'cfg(unix)'.dependencies]
+egui-wayland = { path = "../egui-wayland" }
+smithay-client-toolkit = "0.21.1"
+rustix = { version = "1", features = ["fs"] }
+
+# Windows: egui's own window shell, the Recycle Bin, drive information
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+trash = "5"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Disk Usage
+GenericName=Disk usage analyzer
+Comment=See what takes the space on your disks
+Exec=diskmap %f
+Icon=filelight
+Terminal=false
+Categories=System;Filesystem;
+Keywords=disk;space;storage;size;usage;du;filelight;analyzer;espacio;disco;almacenamiento;
+StartupWMClass=diskmap
