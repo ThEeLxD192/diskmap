@@ -1,6 +1,6 @@
 [package]
 name = "diskmap"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Disk usage analyzer for Linux (Hyprland) and Windows: folders as rings by size, with a sorted list; open, copy, trash or delete from it"
 license = "MIT"
