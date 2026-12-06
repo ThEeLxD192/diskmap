@@ -68,7 +68,7 @@ pub fn count(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -232,17 +232,30 @@ impl App {
         *self.update.lock().unwrap() = update::State::Installed(version);
     }
 
-    /// The update button, its right edge centered on `at`.
-    fn update_ui(&mut self, ui: &mut egui::Ui, at: egui::Pos2) {
+    /// The update button's text, whether it can be clicked, fill and text
+    /// colors; `None` while there is nothing to show.
+    fn update_label(&self, state: &update::State) -> Option<(String, bool, Color32, Color32)> {
         let c = self.colors;
-        let state = self.update.lock().unwrap().clone();
-        let (label, enabled, fill, text) = match &state {
-            update::State::Idle => return,
+        Some(match state {
+            update::State::Idle => return None,
             update::State::Available(r) => (format!("󰚰  Update to {}", r.version), true, c.accent_fill, c.on_accent),
             update::State::Downloading(v) => (format!("󰇚  Downloading {v}…"), false, c.hover, c.muted),
             update::State::Installed(v) => (format!("󰑓  Restart for {v}"), true, c.accent_fill, c.on_accent),
             update::State::Failed(_) => ("󰀦  Update failed".to_owned(), true, c.hover, c.red),
-        };
+        })
+    }
+
+    /// How wide the update button is (0 when hidden), so the path in the
+    /// top bar stops before it.
+    fn update_width(&self, painter: &egui::Painter) -> f32 {
+        let state = self.update.lock().unwrap().clone();
+        self.update_label(&state).map_or(0.0, |(label, ..)| one_line(painter, &label, FontId::proportional(pt(8.5)), Color32::WHITE, 300.0).size().x + 24.0)
+    }
+
+    /// The update button, its right edge centered on `at`.
+    fn update_ui(&mut self, ui: &mut egui::Ui, at: egui::Pos2) {
+        let state = self.update.lock().unwrap().clone();
+        let Some((label, enabled, fill, text)) = self.update_label(&state) else { return };
         let painter = ui.painter().clone();
         let galley = one_line(&painter, &label, FontId::proportional(pt(8.5)), text, 300.0);
         let rect = Rect::from_min_size(pos2(at.x - galley.size().x - 24.0, at.y - 14.0), vec2(galley.size().x + 24.0, 28.0));
@@ -680,41 +693,57 @@ impl App {
             actions.push(Action::Up);
         }
         x += 44.0;
+        // The path stops before the scan-again button and the update one.
+        let update_width = self.update_width(&painter);
+        let crumbs_end = top.right() - 80.0 - if update_width > 0.0 { update_width + 12.0 } else { 0.0 };
         let rescan = icon_button(ui, &c, pos2(top.right() - 26.0, top.center().y), "󰑐", "Scan this folder again (F5)");
         if rescan.clicked() {
             actions.push(Action::Rescan);
         }
-        let crumbs = tree.ancestry(self.view);
-        let shown: Vec<Option<Id>> = if crumbs.len() > 6 {
-            std::iter::once(Some(crumbs[0])).chain(std::iter::once(None)).chain(crumbs[crumbs.len() - 4..].iter().map(|c| Some(*c))).collect()
-        } else {
-            crumbs.iter().map(|c| Some(*c)).collect()
-        };
-        for (i, crumb) in shown.iter().enumerate() {
+        // The path: the scan root, then each folder down to this one. When it
+        // does not fit, folders after the root become "…", from the top
+        // down, so this folder (the last, in bold) is always seen.
+        let crumb_font = |last: bool| if last { bold(pt(9.5)) } else { FontId::proportional(pt(9.0)) };
+        let crumb_name = |id: Id| if id == Tree::ROOT { tree.path(id).display().to_string() } else { tree.name(id).into_owned() };
+        let measure = |text: &str, font: FontId| one_line(&painter, text, font, c.text, f32::INFINITY).size().x;
+        let separator = measure("›", FontId::proportional(pt(10.0))) + 6.0;
+        let ellipsis = measure("…", FontId::proportional(pt(9.0))) + 6.0;
+        let mut shown: Vec<(Option<Id>, f32)> =
+            tree.ancestry(self.view).into_iter().map(|id| (Some(id), measure(&crumb_name(id), crumb_font(id == self.view)) + 10.0)).collect();
+        let total = |shown: &[(Option<Id>, f32)]| shown.iter().map(|s| s.1).sum::<f32>() + separator * shown.len().saturating_sub(1) as f32;
+        while total(&shown) > crumbs_end - x && shown.len() > 2 {
+            if shown[1].0.is_some() {
+                shown.insert(1, (None, ellipsis));
+            }
+            if shown.len() <= 3 {
+                break;
+            }
+            shown.remove(2);
+        }
+        // What this folder needs, kept free while drawing the ones before it.
+        let last_width = shown.last().map_or(0.0, |s| s.1.min(220.0));
+        let crumb_count = shown.len();
+        for (i, (crumb, _)) in shown.into_iter().enumerate() {
             if i > 0 {
                 let r = painter.text(pos2(x, top.center().y), Align2::LEFT_CENTER, "›", FontId::proportional(pt(10.0)), c.disabled);
                 x = r.right() + 6.0;
-            }
-            if x > top.right() - 80.0 {
-                break;
             }
             let Some(id) = crumb else {
                 let r = painter.text(pos2(x, top.center().y), Align2::LEFT_CENTER, "…", FontId::proportional(pt(9.0)), c.muted);
                 x = r.right() + 6.0;
                 continue;
             };
-            let name = if *id == Tree::ROOT { tree.path(*id).display().to_string() } else { tree.name(*id).into_owned() };
-            let last = *id == self.view;
-            let font = if last { bold(pt(9.5)) } else { FontId::proportional(pt(9.0)) };
-            let galley = one_line(&painter, &name, font, if last { c.text } else { c.muted }, (top.right() - 80.0 - x).max(40.0));
+            let last = i + 1 == crumb_count;
+            let room = if last { crumbs_end - x } else { crumbs_end - x - separator - last_width - 10.0 };
+            let galley = one_line(&painter, &crumb_name(id), crumb_font(last), if last { c.text } else { c.muted }, room.max(40.0));
             let rect = Rect::from_min_size(pos2(x - 4.0, top.center().y - 13.0), vec2(galley.size().x + 8.0, 26.0));
-            let response = ui.interact(rect, ui.scope_id().with(("crumb", *id)), Sense::click());
+            let response = ui.interact(rect, ui.scope_id().with(("crumb", id)), Sense::click());
             if response.hovered() && !last {
                 painter.rect_filled(rect, 6.0, c.hover);
             }
             painter.galley(pos2(x, top.center().y - galley.size().y / 2.0), galley, c.text);
-            if response.clicked() {
-                actions.push(Action::Enter(*id));
+            if response.clicked() && !last {
+                actions.push(Action::Enter(id));
             }
             x = rect.right() + 6.0;
         }
@@ -830,11 +859,11 @@ impl App {
             text += if self.busy.iter().any(|b| b.1 == Op::Delete) { " · deleting…" } else { " · moving to the trash…" };
         }
         painter.text(pos2(status.left() + 12.0, status.center().y), Align2::LEFT_CENTER, text, FontId::proportional(pt(7.5)), c.muted);
-        if let Some((message, error, since)) = &self.message {
-            if since.elapsed() < Duration::from_secs(8) {
-                let galley = one_line(&painter, message, FontId::proportional(pt(7.5)), if *error { c.red } else { c.pink }, status.width() * 0.55);
-                painter.galley(pos2(status.right() - 12.0 - galley.size().x, status.center().y - galley.size().y / 2.0), galley, c.text);
-            }
+        if let Some((message, error, since)) = &self.message
+            && since.elapsed() < Duration::from_secs(8)
+        {
+            let galley = one_line(&painter, message, FontId::proportional(pt(7.5)), if *error { c.red } else { c.pink }, status.width() * 0.55);
+            painter.galley(pos2(status.right() - 12.0 - galley.size().x, status.center().y - galley.size().y / 2.0), galley, c.text);
         }
         if self.message.as_ref().is_some_and(|m| m.2.elapsed() >= Duration::from_secs(8)) {
             self.message = None;
