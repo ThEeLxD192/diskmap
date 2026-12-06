@@ -26,9 +26,13 @@ mod update;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[cfg(unix)]
 const USAGE: &str = "usage: diskmap [folder]
        diskmap --check-update
        diskmap --snapshot <file.png> [folder [view] [--at x,y]]";
+#[cfg(windows)]
+const USAGE: &str = "usage: diskmap [folder]
+       diskmap --check-update";
 
 #[cfg(unix)]
 enum LoopEvent {
