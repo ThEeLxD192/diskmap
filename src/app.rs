@@ -189,7 +189,8 @@ impl App {
         app
     }
 
-    /// Already scanned (for `--snapshot`).
+    /// Already scanned (for `--snapshot` and the tests, which are Linux-only).
+    #[cfg(unix)]
     pub fn with_tree(tree: Tree, view: Option<&Path>) -> Self {
         let mut app = App::new(Arc::new(|| {}), None);
         if let Some(view) = view {
@@ -1025,6 +1026,7 @@ mod tests {
         assert_eq!(elide_start("abcdef", 4), "…def");
     }
 
+    #[cfg(unix)]
     fn wait_for_ops(app: &mut App) {
         for _ in 0..200 {
             if app.busy.is_empty() {
