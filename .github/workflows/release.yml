@@ -1,0 +1,124 @@
+# Publishes a release: Actions → Publish Release → Run workflow, and choose
+# patch (0.1.0 → 0.1.1), minor (→ 0.2.0) or major (→ 1.0.0).
+#
+# The version is raised from Cargo.toml, both programs are built and tested
+# with it (build.yml), and only then is the "chore(release): vX.Y.Z" commit
+# pushed to main with its tag, and the release published with
+# diskmap-x86_64-linux, diskmap-x86_64-windows.exe and SHA256SUMS. The app
+# offers it as an update (src/update.rs).
+
+name: Publish Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "Release version type (SemVer)"
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: read
+
+# One release at a time.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare-version:
+    name: Prepare release version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      new_version: ${{ steps.bump.outputs.new_version }}
+      tag_name: ${{ steps.bump.outputs.tag_name }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Bump version
+        id: bump
+        run: scripts/bump-version.sh "${{ inputs.release_type }}"
+
+  build:
+    name: Build and test
+    needs: prepare-version
+    uses: ./.github/workflows/build.yml
+    with:
+      release_type: ${{ inputs.release_type }}
+
+  create-release:
+    name: Create GitHub release
+    needs: [prepare-version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout validated candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download programs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: diskmap-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          ls -la
+          test -f diskmap-x86_64-linux && test -f diskmap-x86_64-windows.exe
+          sha256sum diskmap-* > SHA256SUMS
+          cat SHA256SUMS
+
+      # A rerun after a failure further down finds the commit and tag
+      # already pushed and goes on to the release.
+      - name: Publish version commit and tag
+        env:
+          RELEASE_TAG: ${{ needs.prepare-version.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null; then
+            git fetch origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+            release_parent=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}^")
+            if [[ "$release_parent" != "$GITHUB_SHA" ]]; then
+              echo "Existing tag ${RELEASE_TAG} does not belong to this release candidate." >&2
+              exit 1
+            fi
+            echo "Found the version commit and tag from a previous run."
+          else
+            scripts/bump-version.sh "${{ inputs.release_type }}"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add Cargo.toml Cargo.lock
+            git commit -m "chore(release): ${RELEASE_TAG}"
+            git tag "${RELEASE_TAG}"
+            git push --atomic origin HEAD:main "refs/tags/${RELEASE_TAG}"
+          fi
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-version.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" \
+              --title "diskmap $RELEASE_TAG" --generate-notes --verify-tag
+          fi

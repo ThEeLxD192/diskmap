@@ -56,12 +56,15 @@ two window shells are at the end of `src/main.rs`.
 
 ## Releasing
 
-Raise `version` in Cargo.toml, commit, then tag and push:
+On GitHub: **Actions → Publish Release → Run workflow**, and choose
+`patch` (0.1.0 → 0.1.1), `minor` (→ 0.2.0) or `major` (→ 1.0.0).
 
-    git tag v0.2.0 && git push origin main v0.2.0
-
-The workflow (`.github/workflows/build.yml`) builds and tests on Linux and
-Windows, and publishes the release with both programs and `SHA256SUMS`.
+The workflow (`.github/workflows/release.yml`) raises the version in
+Cargo.toml and Cargo.lock (`scripts/bump-version.sh`), builds and tests
+both programs with it (`build.yml`, the same build every push gets), then
+pushes the `chore(release): vX.Y.Z` commit with its tag and publishes the
+release with `diskmap-x86_64-linux`, `diskmap-x86_64-windows.exe` and
+`SHA256SUMS`. After it, `git pull` brings the version commit.
 
 ## License
 
