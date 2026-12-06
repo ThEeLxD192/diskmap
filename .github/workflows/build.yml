@@ -1,5 +1,5 @@
-# Builds and tests diskmap on Linux and Windows on every push to main and
-# every pull request. release.yml calls it too, with the new version
+# Lints (Clippy, warnings are errors), tests and builds diskmap on Linux
+# and Windows on every push to main and every pull request. release.yml calls it too, with the new version
 # applied, to build the programs it publishes.
 #
 # diskmap uses its sibling crates by path (../egui-theme, ../egui-wayland),
@@ -67,6 +67,7 @@ jobs:
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
+          components: clippy
 
       # Only pushes to main refresh the cache, so pull requests never evict it.
       - name: Cache Cargo dependencies
@@ -74,6 +75,13 @@ jobs:
         with:
           workspaces: diskmap
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # On both systems: only Windows sees the cfg(windows) code.
+      - name: Clippy
+        shell: bash
+        run: |
+          cargo clippy --release --locked --all-targets --manifest-path diskmap/Cargo.toml -- -D warnings
+          cargo clippy --release --all-targets --manifest-path egui-theme/Cargo.toml -- -D warnings
 
       - name: Test
         shell: bash

@@ -102,7 +102,7 @@ impl Scan<'_> {
         if self.progress.cancel.load(Relaxed) {
             return out;
         }
-        if self.dirs.fetch_add(1, Relaxed) % 64 == 0
+        if self.dirs.fetch_add(1, Relaxed).is_multiple_of(64)
             && let Ok(mut current) = self.progress.current.try_lock()
         {
             *current = path.to_path_buf();
@@ -212,7 +212,7 @@ impl Tree {
         }
         let mut order: Vec<(u64, Kid)> = raw.files.iter().enumerate().map(|(i, f)| (f.2, Kid::File(i))).collect();
         order.extend(raw.dirs.iter().enumerate().map(|(i, d)| (d.size, Kid::Dir(i))));
-        order.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        order.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
         let first = self.kids.len();
         self.kids.resize(first + order.len(), NONE);
         self.nodes[id as usize].first = first as u32;
