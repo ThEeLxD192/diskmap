@@ -36,7 +36,6 @@ use egui_theme as theme;
 use egui_theme::pt;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -191,7 +190,7 @@ impl App {
 
     /// Already scanned (for `--snapshot` and the tests, which are Linux-only).
     #[cfg(unix)]
-    pub fn with_tree(tree: Tree, view: Option<&Path>) -> Self {
+    pub fn with_tree(tree: Tree, view: Option<&std::path::Path>) -> Self {
         let mut app = App::new(Arc::new(|| {}), None);
         if let Some(view) = view {
             let mut at = Tree::ROOT;
