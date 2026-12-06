@@ -1,0 +1,98 @@
+# Builds and tests diskmap on Linux and Windows on every push. A tag v*
+# (matching the version in Cargo.toml) also publishes a release with both
+# programs and their SHA256SUMS: the app offers it as an update.
+#
+# diskmap uses its sibling crates by path (../egui-theme, ../egui-wayland),
+# so they are checked out beside it, as on the machine it is written on.
+
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binary: diskmap
+            asset: diskmap-x86_64-linux
+          - os: windows-latest
+            binary: diskmap.exe
+            asset: diskmap-x86_64-windows.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: diskmap
+      - uses: actions/checkout@v4
+        with:
+          repository: ThEeLxD192/egui-theme
+          path: egui-theme
+      - uses: actions/checkout@v4
+        with:
+          repository: ThEeLxD192/egui-wayland
+          path: egui-wayland
+
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' diskmap/Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Cargo.toml says $version, the tag $GITHUB_REF_NAME"; exit 1; }
+
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libssl-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: diskmap
+
+      - name: Test
+        shell: bash
+        run: |
+          cargo test --release --locked --manifest-path diskmap/Cargo.toml
+          cargo test --release --manifest-path egui-theme/Cargo.toml
+
+      - name: Build
+        run: cargo build --release --locked --manifest-path diskmap/Cargo.toml
+
+      - name: Name it for the release
+        shell: bash
+        run: cp "diskmap/target/release/${{ matrix.binary }}" "${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum diskmap-* > SHA256SUMS && cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
