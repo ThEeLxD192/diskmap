@@ -213,7 +213,9 @@ fn snapshot(args: &mut Vec<String>) {
         env("DISKMAP_SNAPSHOT_LIVE").is_some(),
         env("DISKMAP_SNAPSHOT_REMOVING").and_then(|n| n.parse().ok()).unwrap_or(0),
     );
-    if let Err(e) = egui_wayland::snapshot::save_with_pointer(std::path::Path::new(&file), 1100, 720, true, at, |ui| view.ui(ui)) {
+    // DISKMAP_SNAPSHOT_SIZE=640x420: another window size.
+    let (width, height) = env("DISKMAP_SNAPSHOT_SIZE").and_then(|s| Some((s.split_once('x')?.0.parse().ok()?, s.split_once('x')?.1.parse().ok()?))).unwrap_or((1100, 720));
+    if let Err(e) = egui_wayland::snapshot::save_with_pointer(std::path::Path::new(&file), width, height, true, at, |ui| view.ui(ui)) {
         eprintln!("diskmap: {e}");
         std::process::exit(1);
     }

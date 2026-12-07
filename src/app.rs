@@ -852,11 +852,21 @@ impl App {
     // ---- Places -----------------------------------------------------------
 
     fn places_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let c = self.colors;
         let full = ui.max_rect();
         let width = (full.width() - 48.0).min(600.0);
-        let column = Rect::from_min_size(pos2(full.center().x - width / 2.0, full.top() + 48.0), vec2(width, full.height() - 64.0));
+        // The whole height, so what does not fit scrolls (a small window, or
+        // many disks).
+        let column = Rect::from_min_size(pos2(full.center().x - width / 2.0, full.top()), vec2(width, full.height()));
         ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).id_salt("places").show(ui, |ui| self.places_list(ui, width, actions));
+        });
+    }
+
+    fn places_list(&mut self, ui: &mut egui::Ui, width: f32, actions: &mut Vec<Action>) {
+        let c = self.colors;
+        let width = width.min(ui.available_width());
+        {
+            ui.add_space(48.0);
             ui.label(egui::RichText::new("Disk usage").font(bold(pt(15.0))).color(c.text));
             ui.label(egui::RichText::new("Choose what to scan").color(c.muted));
             ui.add_space(12.0);
@@ -904,7 +914,8 @@ impl App {
             if let Some((text, error, _)) = &self.message {
                 ui.label(egui::RichText::new(text).color(if *error { c.red } else { c.muted }));
             }
-        });
+            ui.add_space(16.0);
+        }
     }
 
     // ---- Scanning ---------------------------------------------------------
@@ -991,7 +1002,7 @@ impl App {
         let top = Rect::from_min_size(full.min, vec2(full.width(), TOP));
         let status = Rect::from_min_max(pos2(full.left(), full.bottom() - STATUS), full.max);
         let body = Rect::from_min_max(pos2(full.left(), top.bottom()), pos2(full.right(), status.top()));
-        let list_width = (body.width() * 0.4).clamp(320.0, 480.0);
+        let list_width = (body.width() * 0.4).clamp(360.0, 480.0);
         let list = Rect::from_min_max(pos2(body.right() - list_width, body.top()), body.max).shrink2(vec2(12.0, 4.0));
         let chart = Rect::from_min_max(body.min, pos2(list.left() - 8.0, body.bottom())).shrink(16.0);
         let painter = ui.painter().clone();
@@ -1166,7 +1177,9 @@ impl App {
         let c = self.colors;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (tab, label) in [(Tab::Contents, "Contents"), (Tab::Largest, "Largest files"), (Tab::Types, "Types"), (Tab::Changes, "Changes")] {
+            // A narrow list (a small window): shorter names, so all fit.
+            let largest = if ui.available_width() < 400.0 { "Largest" } else { "Largest files" };
+            for (tab, label) in [(Tab::Contents, "Contents"), (Tab::Largest, largest), (Tab::Types, "Types"), (Tab::Changes, "Changes")] {
                 let on = self.tab == tab;
                 let text = egui::RichText::new(label).font(if on { bold(pt(8.5)) } else { FontId::proportional(pt(8.5)) }).color(if on { c.on_accent } else { c.muted });
                 let button = egui::Button::new(text).fill(if on { c.accent_fill } else { Color32::TRANSPARENT }).corner_radius(12.0);
@@ -1183,15 +1196,17 @@ impl App {
         let items = without_nested(tree, &self.selected);
         let bytes: u64 = items.iter().map(|id| tree.node(*id).size).sum();
         let blocked = self.why_not(tree, &items);
+        // A narrow list: the buttons without their names.
+        let compact = ui.available_width() < 360.0;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{} selected · {}", count(items.len() as u64), human(bytes))).font(bold(pt(8.5))).color(c.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("󰅖").on_hover_text("Clear the selection (Esc)").clicked() {
                     actions.push(Action::Select(Vec::new()));
                 }
                 let enabled = blocked.is_none() && !scanning;
-                let delete = ui.add_enabled(enabled, egui::Button::new(egui::RichText::new("󰆴  Delete").color(if enabled { c.red } else { c.disabled })));
-                let trash = ui.add_enabled(enabled, egui::Button::new("󰩺  Trash"));
+                let delete = ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(if compact { "󰆴" } else { "󰆴  Delete" }).color(if enabled { c.red } else { c.disabled })));
+                let trash = ui.add_enabled(enabled, egui::Button::new(if compact { "󰩺" } else { "󰩺  Trash" }));
+                let (delete, trash) = if compact { (delete.on_hover_text("Delete permanently"), trash.on_hover_text("Move to the trash")) } else { (delete, trash) };
                 let why = if scanning { Some("Wait for the scan to finish".to_owned()) } else { blocked.clone() };
                 let (delete, trash) = match &why {
                     Some(why) => (delete.on_disabled_hover_text(why), trash.on_disabled_hover_text(why)),
@@ -1203,6 +1218,12 @@ impl App {
                 if delete.clicked() {
                     actions.push(Action::Ask(items.clone(), Op::Delete));
                 }
+                // What is selected, in the room left of the buttons.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let text = format!("{} selected · {}", count(items.len() as u64), human(bytes));
+                    let galley = one_line(ui.painter(), &text, bold(pt(8.5)), c.text, ui.available_width());
+                    ui.label(galley);
+                });
             });
         });
     }
@@ -1806,6 +1827,92 @@ mod tests {
             app.finish_ops();
         }
         panic!("operation did not finish");
+    }
+
+    /// The row under the pointer after the wheel turns over the list.
+    #[cfg(unix)]
+    fn hovered_after_wheel(app: &mut App, at: egui::Pos2, wheel: f32) -> (Option<Id>, Option<Id>) {
+        drive(app, (1100.0, 720.0), at, wheel, false)
+    }
+
+    /// Runs the window 30 frames with the pointer at `at`; the wheel turns
+    /// at frame 10, and with `click` it clicks there at the end. The row
+    /// under the pointer before the wheel and at the end.
+    #[cfg(unix)]
+    fn drive(app: &mut App, size: (f32, f32), at: egui::Pos2, wheel: f32, click: bool) -> (Option<Id>, Option<Id>) {
+        let ctx = egui::Context::default();
+        let mut before = None;
+        for frame in 0..30 {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            if frame == 10 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -wheel),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            if click && frame >= 28 {
+                let pressed = frame == 28;
+                events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(size.0, size.1))),
+                time: Some(frame as f64 * 0.1),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| app.ui(ui));
+            if frame == 9 {
+                before = app.list_hover;
+            }
+        }
+        (before, app.list_hover)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_list_scrolls() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..60 {
+            std::fs::write(dir.path().join(format!("f{i:02}")), vec![1u8; 1000 * (i + 1)]).unwrap();
+        }
+        for (tab, live) in [("contents", false), ("largest", false), ("contents", true), ("largest", true)] {
+            let mut app = App::with_tree(Tree::new(tree::scan(dir.path(), &HashSet::new(), &Progress::default())), None);
+            app.preview(tab, None, 0, None, live, 0);
+            let (before, after) = hovered_after_wheel(&mut app, egui::pos2(880.0, 300.0), 300.0);
+            assert!(before.is_some(), "{tab} live={live}: a row under the pointer");
+            assert_ne!(before, after, "{tab} live={live}: the wheel moved the list");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_places_scroll_in_a_small_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Arc::new(|| {}), None);
+        app.screen = Screen::Places;
+        app.places = (0..8)
+            .map(|i| {
+                let path = dir.path().join(format!("p{i}"));
+                std::fs::create_dir(&path).unwrap();
+                Place { path, label: format!("Place {i}"), detail: String::new(), total: 100, used: 50, free: 50 }
+            })
+            .collect();
+        // Where the first place is, before and after scrolling 300 points.
+        let at = egui::pos2(320.0, 160.0);
+        let clicked = |app: &mut App, wheel| {
+            drive(app, (640.0, 420.0), at, wheel, true);
+            let job = app.job.take().expect("a place was clicked");
+            job.progress.cancel.store(true, Relaxed);
+            job.path
+        };
+        let mut still = App::new(Arc::new(|| {}), None);
+        still.places = app.places.clone();
+        assert_eq!(clicked(&mut still, 0.0), dir.path().join("p0"));
+        let scrolled = clicked(&mut app, 300.0);
+        assert_ne!(scrolled, dir.path().join("p0"), "the wheel moved the places");
     }
 
     #[cfg(unix)]
