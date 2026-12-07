@@ -7,6 +7,9 @@
 //!   other disks...); btrfs subvolumes of the same disk are (so `/` includes
 //!   `/home`, as `df` does).
 //! - Folders are read in parallel (one task per folder).
+//! - `scan_live` shows the tree while it is read: the root's folders are
+//!   there at once, empty and growing, and each is filled in when it is
+//!   done. Ids never change, so the window can browse it meanwhile.
 //!
 //! The tree is compact (a home folder is ~2 million entries): nodes in one
 //! array, names in one byte buffer, each node's children as a range of
@@ -20,6 +23,7 @@ use crate::sys;
 use crate::sys::disk_size;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
@@ -64,6 +68,13 @@ pub struct Progress {
     pub cancel: AtomicBool,
 }
 
+/// Bytes and files read so far under one of the root's folders.
+#[derive(Default)]
+pub struct Counter {
+    pub bytes: AtomicU64,
+    pub files: AtomicU64,
+}
+
 /// A scanned folder before it goes into a `Tree`. Its files are kept
 /// compact (names in one buffer): millions of them pass through here.
 pub struct Raw {
@@ -95,12 +106,32 @@ struct Scan<'a> {
 }
 
 
+/// A subfolder to read: name, path, its own size.
+type Subdir = (Box<[u8]>, PathBuf, u64);
+
 impl Scan<'_> {
-    /// The entries of a folder (sizes summed for subfolders).
-    fn dir(&self, path: &Path) -> Entries {
+    /// The entries of a folder, its subfolders read too (sizes summed).
+    fn dir(&self, path: &Path, acc: Option<&Counter>) -> Entries {
+        let (mut out, subdirs) = self.read(path, acc);
+        out.dirs = subdirs
+            .into_par_iter()
+            .map(|(name, child, own)| {
+                let entries = self.dir(&child, acc);
+                self.progress.bytes.fetch_add(own, Relaxed);
+                if let Some(acc) = acc {
+                    acc.bytes.fetch_add(own, Relaxed);
+                }
+                folder(name, own, entries)
+            })
+            .collect();
+        out
+    }
+
+    /// The files of a folder, and its subfolders still to read.
+    fn read(&self, path: &Path, acc: Option<&Counter>) -> (Entries, Vec<Subdir>) {
         let mut out = Entries::default();
         if self.progress.cancel.load(Relaxed) {
-            return out;
+            return (out, Vec::new());
         }
         if self.dirs.fetch_add(1, Relaxed).is_multiple_of(64)
             && let Ok(mut current) = self.progress.current.try_lock()
@@ -112,7 +143,7 @@ impl Scan<'_> {
             Err(_) => {
                 self.progress.denied.fetch_add(1, Relaxed);
                 out.denied = true;
-                return out;
+                return (out, Vec::new());
             }
         };
         let mut subdirs = Vec::new();
@@ -143,15 +174,11 @@ impl Scan<'_> {
         }
         self.progress.files.fetch_add(files, Relaxed);
         self.progress.bytes.fetch_add(bytes, Relaxed);
-        out.dirs = subdirs
-            .into_par_iter()
-            .map(|(name, child, own)| {
-                let entries = self.dir(&child);
-                self.progress.bytes.fetch_add(own, Relaxed);
-                folder(name, own, entries)
-            })
-            .collect();
-        out
+        if let Some(acc) = acc {
+            acc.files.fetch_add(files, Relaxed);
+            acc.bytes.fetch_add(bytes, Relaxed);
+        }
+        (out, subdirs)
     }
 }
 
@@ -171,8 +198,95 @@ pub fn scan(root: &Path, skip: &HashSet<PathBuf>, progress: &Progress) -> Raw {
     let own = std::fs::symlink_metadata(root).map(|m| disk_size(&m)).unwrap_or(0);
     // Deep trees (node_modules...) recurse deep: roomy stacks.
     let pool = rayon::ThreadPoolBuilder::new().stack_size(16 << 20).build().expect("thread pool");
-    let entries = pool.install(|| scan.dir(root));
+    let entries = pool.install(|| scan.dir(root, None));
     folder(root.as_os_str().as_encoded_bytes().into(), own, entries)
+}
+
+/// A tree being scanned: what is read so far.
+pub struct Live {
+    pub tree: Tree,
+    /// The root's folders still being read: id, own size, what is read.
+    running: Vec<(Id, u64, Arc<Counter>)>,
+    /// How many folders the root has.
+    pub folders: usize,
+}
+
+impl Live {
+    /// Brings the sizes of the folders still being read up to date.
+    pub fn refresh(&mut self) {
+        for (id, own, counter) in &self.running {
+            let files = counter.files.load(Relaxed).min(u32::MAX as u64) as u32;
+            self.tree.set_size(*id, own + counter.bytes.load(Relaxed), files);
+        }
+    }
+
+    /// Still being read (its size grows, what it holds is not there yet).
+    pub fn is_pending(&self, id: Id) -> bool {
+        self.running.iter().any(|r| r.0 == id)
+    }
+
+    /// The root's folders done.
+    pub fn done(&self) -> usize {
+        self.folders - self.running.len()
+    }
+
+    /// For snapshots: `tree` as if its `pending` first folders were still
+    /// being read (they keep their sizes).
+    #[cfg(unix)]
+    pub fn preview(tree: Tree, pending: usize) -> Live {
+        let dirs: Vec<Id> = tree.children(Tree::ROOT).iter().copied().filter(|k| tree.node(*k).kind == Kind::Dir).collect();
+        let running = dirs
+            .iter()
+            .take(pending)
+            .map(|id| {
+                let counter = Arc::new(Counter::default());
+                counter.bytes.store(tree.node(*id).size, Relaxed);
+                counter.files.store(tree.node(*id).files as u64, Relaxed);
+                (*id, 0, counter)
+            })
+            .collect();
+        Live { folders: dirs.len(), tree, running }
+    }
+}
+
+/// Like `scan`, with the tree in `live` while it is read (see the module
+/// comment); `wake` is called when something new is there. The finished
+/// tree is taken out of `live` and handed to `finish` while `live` is
+/// still locked, so a reader always finds one or the other.
+pub fn scan_live(root: &Path, skip: &HashSet<PathBuf>, progress: &Progress, live: &Mutex<Option<Live>>, wake: &(dyn Fn() + Sync), finish: impl FnOnce(Tree)) {
+    let scan = Scan { progress, skip, links: Mutex::new(HashSet::new()), dirs: AtomicU64::new(0) };
+    let own = std::fs::symlink_metadata(root).map(|m| disk_size(&m)).unwrap_or(0);
+    let (mut entries, subdirs) = scan.read(root, None);
+    entries.dirs = subdirs
+        .iter()
+        .map(|(name, _, own)| Raw { name: name.clone(), size: *own, files_inside: 0, denied: false, names: Vec::new(), files: Vec::new(), dirs: Vec::new() })
+        .collect();
+    let tree = Tree::new(folder(root.as_os_str().as_encoded_bytes().into(), own, entries));
+    let by_name: std::collections::HashMap<&[u8], Id> =
+        tree.children(Tree::ROOT).iter().filter(|k| tree.node(**k).kind == Kind::Dir).map(|k| (tree.name_bytes(*k), *k)).collect();
+    let jobs: Vec<(Subdir, Id, Arc<Counter>)> = subdirs.into_iter().map(|d| (by_name[&d.0[..d.0.len().min(u16::MAX as usize)]], d)).map(|(id, d)| (d, id, Arc::new(Counter::default()))).collect();
+    let running = jobs.iter().map(|(d, id, counter)| (*id, d.2, counter.clone())).collect();
+    *live.lock().unwrap() = Some(Live { tree, running, folders: jobs.len() });
+    wake();
+    let pool = rayon::ThreadPoolBuilder::new().stack_size(16 << 20).build().expect("thread pool");
+    pool.install(|| {
+        jobs.into_par_iter().for_each(|((name, child, own), id, counter)| {
+            let entries = scan.dir(&child, Some(&counter));
+            progress.bytes.fetch_add(own, Relaxed);
+            let raw = folder(name, own, entries);
+            if let Some(live) = live.lock().unwrap().as_mut() {
+                live.running.retain(|r| r.0 != id);
+                live.tree.fill(id, raw);
+            }
+            wake();
+        });
+    });
+    let mut guard = live.lock().unwrap();
+    if let Some(done) = guard.take() {
+        finish(done.tree);
+    }
+    drop(guard);
+    wake();
 }
 
 pub struct Tree {
@@ -202,6 +316,12 @@ impl Tree {
     /// Adds the folder `raw` and all inside it; its id.
     fn push(&mut self, raw: Raw, parent: Id) -> Id {
         let id = self.leaf(&raw.name, raw.size, Kind::Dir, parent);
+        self.attach(id, raw);
+        id
+    }
+
+    /// Puts what `raw` holds under the folder `id` (which holds nothing).
+    fn attach(&mut self, id: Id, raw: Raw) {
         let node = &mut self.nodes[id as usize];
         node.denied = raw.denied;
         node.files = raw.files_inside;
@@ -228,7 +348,31 @@ impl Tree {
             };
             self.kids[first + i] = kid;
         }
-        id
+    }
+
+    /// The folder `id`, empty until now, is read: `raw` goes in its place,
+    /// same id, and the folders above it grow by the difference.
+    pub fn fill(&mut self, id: Id, raw: Raw) {
+        let old = *self.node(id);
+        self.nodes[id as usize].size = raw.size;
+        self.attach(id, raw);
+        let new = *self.node(id);
+        if old.parent != NONE {
+            self.adjust(old.parent, new.size as i64 - old.size as i64, new.files as i64 - old.files as i64);
+        }
+    }
+
+    /// A folder still being read has grown to `size` and `files`.
+    pub fn set_size(&mut self, id: Id, size: u64, files: u32) {
+        let old = *self.node(id);
+        if old.size == size && old.files == files {
+            return;
+        }
+        self.nodes[id as usize].size = size;
+        self.nodes[id as usize].files = files;
+        if old.parent != NONE {
+            self.adjust(old.parent, size as i64 - old.size as i64, files as i64 - old.files as i64);
+        }
     }
 
     pub fn node(&self, id: Id) -> &Node {
@@ -444,6 +588,54 @@ mod tests {
         assert!(tree.node(Tree::ROOT).size > before + 290_000);
         assert_eq!(tree.name(tree.children(Tree::ROOT)[0]), "small", "now the biggest");
         assert_eq!(tree.path(find(&tree, new, "new.bin")), dir.path().join("small/new.bin"));
+    }
+
+    /// Every node, as (path, files), sorted: two trees compare equal
+    /// whatever order their nodes were made in. Not the sizes: which of two
+    /// hard links counts depends on which was read first.
+    fn flatten(tree: &Tree) -> Vec<(PathBuf, u32)> {
+        let mut out = Vec::new();
+        let mut stack = vec![Tree::ROOT];
+        while let Some(id) = stack.pop() {
+            let n = tree.node(id);
+            out.push((tree.path(id), n.files));
+            stack.extend_from_slice(tree.children(id));
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_live_scan_ends_as_a_plain_one_and_shows_folders_meanwhile() {
+        let (dir, plain) = sample();
+        let live: Mutex<Option<Live>> = Mutex::new(None);
+        let seen = Mutex::new(Vec::new());
+        let result = Mutex::new(None);
+        let wake = || {
+            if let Some(l) = live.try_lock().ok().as_ref().and_then(|g| g.as_ref()) {
+                seen.lock().unwrap().push((l.done(), l.folders, l.tree.children(Tree::ROOT).len()));
+            }
+        };
+        scan_live(dir.path(), &HashSet::new(), &Progress::default(), &live, &wake, |tree| *result.lock().unwrap() = Some(tree));
+        let tree = result.into_inner().unwrap().expect("finished tree");
+        assert!(live.lock().unwrap().is_none());
+        assert_eq!(flatten(&tree), flatten(&plain));
+        assert_eq!(tree.node(Tree::ROOT).size, plain.node(Tree::ROOT).size);
+        // The first look already had every folder of the root, none done.
+        let seen = seen.into_inner().unwrap();
+        let roots = plain.children(Tree::ROOT).len();
+        let folders = plain.children(Tree::ROOT).iter().filter(|k| plain.node(**k).kind == Kind::Dir).count();
+        assert_eq!(seen.first(), Some(&(0, folders, roots)));
+    }
+
+    #[test]
+    fn a_growing_folder_moves_the_sizes_above_it() {
+        let (_dir, mut tree) = sample();
+        let a = find(&tree, Tree::ROOT, "small");
+        let (root, size) = (tree.node(Tree::ROOT).size, tree.node(a).size);
+        tree.set_size(a, size + 1_000_000, tree.node(a).files + 3);
+        assert_eq!(tree.node(Tree::ROOT).size, root + 1_000_000);
+        assert_eq!(tree.children(Tree::ROOT)[0], a, "re-sorted: now the biggest");
     }
 
     #[test]

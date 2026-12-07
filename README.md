@@ -21,8 +21,27 @@ check, swap, restart); `DISKMAP_NO_UPDATE=1` turns that off.
   once. Other mounted disks and virtual file systems are not entered; btrfs
   subvolumes of the same disk are. On a compressed btrfs the total can be
   above what `df` shows used (`du` says the same).
+- The rings and the list show up while the scan runs: the folders of the
+  scanned one are there at once and grow as they are read (an hourglass
+  marks those still being read). The stop button keeps what is read so
+  far; trash and delete wait for the scan to finish.
 - Click an arc or a folder in the list to go in; the middle or Backspace /
   Esc / Alt+← to go up; F5 scans the current folder again.
+- Tabs above the list:
+  - **Contents:** what the folder holds.
+  - **Largest files:** the 500 biggest files anywhere under it, with the
+    folder each is in; double click (or "Show in its folder") goes there.
+  - **Types:** its files by extension (`.mkv`, `.pak`...), with count and
+    total; click one for its largest files.
+  - **Changes:** what grew, shrank, appeared or went away (by 1 MiB or
+    more) since the last full scan of the same place. Contents marks the
+    same folders (`+1.2 GiB`, `new`). Each finished scan keeps a summary
+    (folder sizes four levels down) in `~/.local/state/diskmap/history`
+    (`%LOCALAPPDATA%\diskmap\history` on Windows).
+- Ctrl+click and Shift+click select several rows (Ctrl+A all of them, Esc
+  none); a plain click on a file selects it. The bar above the list, or
+  the right-click menu of a selected row, trashes or deletes them all,
+  with one question and the total.
 - Right click (arc or row): open in the file manager (Dolphin, Explorer),
   copy the path, move to the trash (`gio trash`, the Recycle Bin), delete
   permanently. Both removals ask first, run in the background, and update
@@ -54,7 +73,14 @@ two window shells are at the end of `src/main.rs`.
     diskmap --snapshot out.png                    # the places screen
     diskmap --snapshot out.png ~ ~/Videos --at 400,300
 
-`cargo test` covers scanning, the tree, mounts and removing.
+Environment for snapshots: `DISKMAP_SNAPSHOT_TAB=largest|types|changes`,
+`DISKMAP_SNAPSHOT_FILTER=mkv` (largest files of a type),
+`DISKMAP_SNAPSHOT_SELECT=3` (first rows selected), `DISKMAP_SNAPSHOT_LIVE=1`
+(as if still scanning), `DISKMAP_SNAPSHOT_HISTORY=1` (compare with the last
+snapshot of the folder, then keep this one).
+
+`cargo test` covers scanning (also live), the tree, mounts, removing (also
+several at once), the tabs' figures and the history file.
 
 ## Releasing
 

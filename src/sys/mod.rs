@@ -8,6 +8,7 @@
 //! - `mount_points()`: places that may never be removed.
 //! - `open_in_file_manager(path, file)`, `trash(path)`, `FILE_MANAGER`.
 //! - `fonts()`: the bar's font (built in on Windows).
+//! - `state_dir()`: where the scan history is kept.
 
 use std::path::PathBuf;
 

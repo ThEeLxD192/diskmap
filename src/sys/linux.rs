@@ -13,6 +13,12 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+/// Where the app keeps what it remembers ($XDG_STATE_HOME/diskmap).
+pub fn state_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| home().map(|h| h.join(".local/state")))?;
+    Some(base.join("diskmap"))
+}
+
 /// Space it takes on disk (allocated blocks, like `du`).
 pub fn disk_size(meta: &std::fs::Metadata) -> u64 {
     meta.blocks() * 512

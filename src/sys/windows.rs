@@ -33,6 +33,11 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(PathBuf::from)
 }
 
+/// Where the app keeps what it remembers (%LOCALAPPDATA%\diskmap).
+pub fn state_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("diskmap"))
+}
+
 /// What a file takes on this disk. A placeholder of a cloud file (OneDrive
 /// "Files On-Demand", Dropbox, iCloud) reports the full size, but its data
 /// is downloaded only when opened: it takes nothing, and deleting it frees

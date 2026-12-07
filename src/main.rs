@@ -18,10 +18,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod history;
 mod ring;
 mod sys;
 mod tree;
 mod update;
+mod views;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -189,6 +191,27 @@ fn snapshot(args: &mut Vec<String>) {
     if let Ok(version) = std::env::var("DISKMAP_SNAPSHOT_UPDATE") {
         view.preview_update(version);
     }
+    // DISKMAP_SNAPSHOT_HISTORY=1: compare with the last snapshot of the
+    // same folder (kept in $XDG_STATE_HOME/diskmap), then keep this one.
+    let previous = match (std::env::var_os("DISKMAP_SNAPSHOT_HISTORY"), args.get(1)) {
+        (Some(_), Some(folder)) => {
+            let root = PathBuf::from(folder).canonicalize().unwrap_or_else(|_| PathBuf::from(folder));
+            let previous = history::load(&root);
+            if let Some(tree) = view.tree() {
+                history::save(&root, &history::summarize(tree)).unwrap_or_else(|e| eprintln!("diskmap: {e}"));
+            }
+            previous
+        }
+        _ => None,
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    view.preview(
+        &env("DISKMAP_SNAPSHOT_TAB").unwrap_or_default(),
+        env("DISKMAP_SNAPSHOT_FILTER"),
+        env("DISKMAP_SNAPSHOT_SELECT").and_then(|n| n.parse().ok()).unwrap_or(0),
+        previous,
+        env("DISKMAP_SNAPSHOT_LIVE").is_some(),
+    );
     if let Err(e) = egui_wayland::snapshot::save_with_pointer(std::path::Path::new(&file), 1100, 720, true, at, |ui| view.ui(ui)) {
         eprintln!("diskmap: {e}");
         std::process::exit(1);
