@@ -854,11 +854,19 @@ impl App {
     fn places_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let full = ui.max_rect();
         let width = (full.width() - 48.0).min(600.0);
-        // The whole height, so what does not fit scrolls (a small window, or
-        // many disks).
-        let column = Rect::from_min_size(pos2(full.center().x - width / 2.0, full.top()), vec2(width, full.height()));
-        ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).id_salt("places").show(ui, |ui| self.places_list(ui, width, actions));
+        // The whole window scrolls (a small window, or many disks): the
+        // wheel works anywhere and the bar is at its edge. The column is
+        // centered in it.
+        ui.scope_builder(UiBuilder::new().max_rect(full), |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).id_salt("places").show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(((full.width() - width) / 2.0).floor());
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        self.places_list(ui, width, actions);
+                    });
+                });
+            });
         });
     }
 
@@ -1832,18 +1840,19 @@ mod tests {
     /// The row under the pointer after the wheel turns over the list.
     #[cfg(unix)]
     fn hovered_after_wheel(app: &mut App, at: egui::Pos2, wheel: f32) -> (Option<Id>, Option<Id>) {
-        drive(app, (1100.0, 720.0), at, wheel, false)
+        drive(app, (1100.0, 720.0), at, wheel, None)
     }
 
     /// Runs the window 30 frames with the pointer at `at`; the wheel turns
-    /// at frame 10, and with `click` it clicks there at the end. The row
-    /// under the pointer before the wheel and at the end.
+    /// at frame 10, and with `click` the pointer goes there and clicks at
+    /// the end. The row under the pointer before the wheel and at the end.
     #[cfg(unix)]
-    fn drive(app: &mut App, size: (f32, f32), at: egui::Pos2, wheel: f32, click: bool) -> (Option<Id>, Option<Id>) {
+    fn drive(app: &mut App, size: (f32, f32), at: egui::Pos2, wheel: f32, click: Option<egui::Pos2>) -> (Option<Id>, Option<Id>) {
         let ctx = egui::Context::default();
         let mut before = None;
         for frame in 0..30 {
-            let mut events = vec![egui::Event::PointerMoved(at)];
+            let pointer = if frame >= 25 { click.unwrap_or(at) } else { at };
+            let mut events = vec![egui::Event::PointerMoved(pointer)];
             if frame == 10 {
                 events.push(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
@@ -1853,9 +1862,9 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            if click && frame >= 28 {
+            if let Some(pos) = click.filter(|_| frame >= 28) {
                 let pressed = frame == 28;
-                events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             }
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(size.0, size.1))),
@@ -1891,28 +1900,29 @@ mod tests {
     #[test]
     fn the_places_scroll_in_a_small_window() {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(Arc::new(|| {}), None);
-        app.screen = Screen::Places;
-        app.places = (0..8)
+        let places: Vec<Place> = (0..8)
             .map(|i| {
                 let path = dir.path().join(format!("p{i}"));
                 std::fs::create_dir(&path).unwrap();
                 Place { path, label: format!("Place {i}"), detail: String::new(), total: 100, used: 50, free: 50 }
             })
             .collect();
-        // Where the first place is, before and after scrolling 300 points.
-        let at = egui::pos2(320.0, 160.0);
-        let clicked = |app: &mut App, wheel| {
-            drive(app, (640.0, 420.0), at, wheel, true);
+        // What a click on the first place opens: before the wheel turns, after
+        // it turns over the column, and after it turns over the margin.
+        let clicked = |places: &[Place], size: (f32, f32), wheel_at: egui::Pos2, wheel: f32| {
+            let mut app = App::new(Arc::new(|| {}), None);
+            app.places = places.to_vec();
+            drive(&mut app, size, wheel_at, wheel, Some(egui::pos2(size.0 / 2.0, 160.0)));
             let job = app.job.take().expect("a place was clicked");
             job.progress.cancel.store(true, Relaxed);
             job.path
         };
-        let mut still = App::new(Arc::new(|| {}), None);
-        still.places = app.places.clone();
-        assert_eq!(clicked(&mut still, 0.0), dir.path().join("p0"));
-        let scrolled = clicked(&mut app, 300.0);
-        assert_ne!(scrolled, dir.path().join("p0"), "the wheel moved the places");
+        let first = dir.path().join("p0");
+        let small = (640.0, 420.0);
+        assert_eq!(clicked(&places, small, egui::pos2(320.0, 160.0), 0.0), first);
+        assert_ne!(clicked(&places, small, egui::pos2(320.0, 160.0), 300.0), first, "the wheel over the column");
+        let wide = (1100.0, 420.0);
+        assert_ne!(clicked(&places, wide, egui::pos2(60.0, 160.0), 300.0), first, "the wheel over the margin");
     }
 
     #[cfg(unix)]
