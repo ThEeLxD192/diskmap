@@ -76,7 +76,8 @@ two window shells are at the end of `src/main.rs`.
 Environment for snapshots: `DISKMAP_SNAPSHOT_TAB=largest|types|changes`,
 `DISKMAP_SNAPSHOT_FILTER=mkv` (largest files of a type),
 `DISKMAP_SNAPSHOT_SELECT=3` (first rows selected), `DISKMAP_SNAPSHOT_LIVE=1`
-(as if still scanning), `DISKMAP_SNAPSHOT_HISTORY=1` (compare with the last
+(as if still scanning), `DISKMAP_SNAPSHOT_REMOVING=2` (rows shown as
+being deleted; nothing is), `DISKMAP_SNAPSHOT_HISTORY=1` (compare with the last
 snapshot of the folder, then keep this one).
 
 `cargo test` covers scanning (also live), the tree, mounts, removing (also

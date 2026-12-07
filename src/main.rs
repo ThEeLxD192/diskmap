@@ -211,6 +211,7 @@ fn snapshot(args: &mut Vec<String>) {
         env("DISKMAP_SNAPSHOT_SELECT").and_then(|n| n.parse().ok()).unwrap_or(0),
         previous,
         env("DISKMAP_SNAPSHOT_LIVE").is_some(),
+        env("DISKMAP_SNAPSHOT_REMOVING").and_then(|n| n.parse().ok()).unwrap_or(0),
     );
     if let Err(e) = egui_wayland::snapshot::save_with_pointer(std::path::Path::new(&file), 1100, 720, true, at, |ui| view.ui(ui)) {
         eprintln!("diskmap: {e}");

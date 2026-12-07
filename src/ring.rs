@@ -125,12 +125,15 @@ impl Ring {
 
     /// `hovered`: that arc lighter and outlined; `gap`: the background, for
     /// the thin lines between arcs.
-    pub fn paint(&self, painter: &egui::Painter, hovered: Option<Id>, gap: Color32, outline: Color32) {
+    /// `fading`: arcs being removed, drawn `fade` (0-1) of the way to the
+    /// background.
+    pub fn paint(&self, painter: &egui::Painter, hovered: Option<Id>, gap: Color32, outline: Color32, fading: &std::collections::HashSet<Id>, fade: f32) {
         let mut mesh = Mesh::default();
         let mut lines = Vec::new();
         for s in &self.segments {
             let (r0, r1) = self.radii(s.depth);
             let color = if hovered == Some(s.id) { lighten(s.color) } else { s.color };
+            let color = if fading.contains(&s.id) { mix(color, gap, fade) } else { color };
             let steps = ((s.a1 - s.a0) / STEP).ceil().max(1.0) as usize;
             let base = mesh.vertices.len() as u32;
             for i in 0..=steps {
@@ -165,4 +168,10 @@ pub fn lighten(c: Color32) -> Color32 {
     h.v = (h.v + 0.12).min(1.0);
     h.s *= 0.8;
     h.into()
+}
+
+/// `a` moved `t` (0-1) of the way to `b`.
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }

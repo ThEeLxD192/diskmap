@@ -215,6 +215,8 @@ pub struct App {
     cache: Cache,
     batch: Option<Batch>,
     busy: Vec<(Id, Op)>,
+    /// What is being removed and the folders holding it (to show them busy).
+    busy_within: HashSet<Id>,
     done: Arc<Mutex<Vec<Done>>>,
     message: Option<(String, bool, Instant)>,
     mount_points: HashSet<PathBuf>,
@@ -253,6 +255,7 @@ impl App {
             cache: Cache { key: None, generation: 0, at: Instant::now(), largest: Vec::new(), types: Vec::new(), changes: Vec::new() },
             batch: None,
             busy: Vec::new(),
+            busy_within: HashSet::new(),
             done: Arc::new(Mutex::new(Vec::new())),
             message: None,
             mount_points: sys::mount_points(),
@@ -323,9 +326,11 @@ impl App {
     /// For snapshots: open `tab` ("contents", "largest", "types",
     /// "changes"), largest files of type `filter`, the first `select` rows
     /// selected, `previous` as the last scan, and with `live`, as if the
-    /// root's first two folders were still being read.
+    /// root's first two folders were still being read; with `removing`,
+    /// as if that many rows (from the second) were being deleted, the
+    /// first of a batch done. Nothing is removed.
     #[cfg(unix)]
-    pub fn preview(&mut self, tab: &str, filter: Option<String>, select: usize, previous: Option<history::Summary>, live: bool) {
+    pub fn preview(&mut self, tab: &str, filter: Option<String>, select: usize, previous: Option<history::Summary>, live: bool, removing: usize) {
         self.tab = match tab {
             "largest" => Tab::Largest,
             "types" => Tab::Types,
@@ -342,7 +347,11 @@ impl App {
             Tab::Largest => views::largest_files(tree, self.view, self.type_filter.as_ref(), LARGEST),
             _ => tree.children(self.view).to_vec(),
         };
-        self.selected = rows.into_iter().take(select).collect();
+        self.selected = rows.iter().copied().take(select).collect();
+        self.busy = rows.iter().skip(1).take(removing).map(|id| (*id, Op::Delete)).collect();
+        if removing > 1 {
+            self.batch = Some(Batch { op: Op::Delete, left: removing, done: 1, bytes: 0, failed: Vec::new() });
+        }
         if live {
             let tree = self.tree.take().unwrap();
             let path = tree.path(Tree::ROOT);
@@ -794,7 +803,10 @@ impl App {
         for action in actions {
             self.run(&ctx, action);
         }
-        if !self.busy.is_empty() || self.message.is_some() {
+        if !self.busy.is_empty() {
+            // The spinners turn.
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else if self.message.is_some() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
     }
@@ -973,6 +985,8 @@ impl App {
             self.view = Tree::ROOT;
         }
         self.selected.retain(|id| tree.is_live(*id));
+        self.busy_within = self.busy.iter().filter(|b| tree.is_live(b.0)).flat_map(|b| tree.ancestry(b.0)).collect();
+        let time = ui.input(|i| i.time);
         let full = ui.max_rect();
         let top = Rect::from_min_size(full.min, vec2(full.width(), TOP));
         let status = Rect::from_min_max(pos2(full.left(), full.bottom() - STATUS), full.max);
@@ -993,7 +1007,14 @@ impl App {
             Some(Hit::Segment(i)) => Some(ring.segments[i].id),
             _ => None,
         };
-        ring.paint(&painter, hovered.or(self.list_hover), c.bg_popup, c.text);
+        // What is being removed pulses, fading in and out.
+        let fading: HashSet<Id> = if self.busy.is_empty() {
+            HashSet::new()
+        } else {
+            ring.segments.iter().filter(|s| tree.ancestry(s.id).iter().any(|a| busy_with(&self.busy, *a))).map(|s| s.id).collect()
+        };
+        let fade = 0.45 + 0.25 * (time as f32 * 5.0).sin();
+        ring.paint(&painter, hovered.or(self.list_hover), c.bg_popup, c.text, &fading, fade);
         let center_hot = matches!(hit, Some(Hit::Center));
         painter.circle_filled(ring.center, ring.hole, if center_hot && parent != tree::NONE { c.hover_strong } else { c.hover });
         let view_node = tree.node(self.view);
@@ -1204,17 +1225,37 @@ impl App {
         if selected {
             p.rect_stroke(rect, 6.0, Stroke::new(1.0, c.accent_fill), StrokeKind::Inside);
         }
+        // Being removed: a spinner for its icon, dimmed, "deleting…", and a
+        // bar running along the bottom (in place of its share). A folder
+        // holding something being removed gets the spinner only.
+        let removing = id.and_then(|id| self.busy.iter().find(|b| b.0 == id).map(|b| b.1));
         if let Some((fraction, color)) = bar {
             // Its share, as a thin bar along the bottom, and a swatch.
             let track = Rect::from_min_max(pos2(rect.left() + 40.0, rect.bottom() - 5.0), pos2(rect.right() - 10.0, rect.bottom() - 3.0));
-            p.rect_filled(Rect::from_min_size(track.min, vec2((track.width() * fraction).max(2.0), track.height())), 1.0, color);
+            if removing.is_none() {
+                p.rect_filled(Rect::from_min_size(track.min, vec2((track.width() * fraction).max(2.0), track.height())), 1.0, color);
+            }
             p.rect_filled(Rect::from_min_size(rect.min + vec2(6.0, 8.0), vec2(4.0, ROW - 16.0)), 2.0, color);
         }
-        p.text(pos2(rect.left() + 26.0, rect.center().y), Align2::CENTER_CENTER, glyph.0, FontId::proportional(pt(10.0)), glyph.1);
-        let size = p.text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, size, FontId::proportional(pt(8.5)), c.text);
+        let time = ui.input(|i| i.time);
+        let glyph_at = pos2(rect.left() + 26.0, rect.center().y);
+        if id.is_some_and(|id| self.busy_within.contains(&id)) {
+            spinner(p, glyph_at, 6.0, if removing.is_some() { c.red } else { c.muted }, time);
+        } else {
+            p.text(glyph_at, Align2::CENTER_CENTER, glyph.0, FontId::proportional(pt(10.0)), glyph.1);
+        }
+        let (text, note) = match removing {
+            Some(op) => {
+                let track = Rect::from_min_max(pos2(rect.left() + 40.0, rect.bottom() - 5.0), pos2(rect.right() - 10.0, rect.bottom() - 3.0));
+                running_bar(p, track, if op == Op::Delete { c.red } else { c.accent }, time);
+                (c.muted, (if op == Op::Delete { "deleting…" } else { "to the trash…" }.to_owned(), if op == Op::Delete { c.red } else { c.accent }))
+            }
+            None => (c.text, note),
+        };
+        let size = p.text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, size, FontId::proportional(pt(8.5)), text);
         let note = p.text(pos2(size.left() - 10.0, rect.center().y), Align2::RIGHT_CENTER, note.0, FontId::proportional(pt(7.5)), note.1);
         let room = note.left() - rect.left() - 52.0;
-        let name = one_line(p, name, FontId::proportional(pt(9.0)), c.text, room);
+        let name = one_line(p, name, FontId::proportional(pt(9.0)), text, room);
         let name_width = name.size().x;
         p.galley(pos2(rect.left() + 40.0, rect.center().y - name.size().y / 2.0 - 1.0), name, c.text);
         if let Some(detail) = detail.filter(|_| room - name_width > 60.0) {
@@ -1273,7 +1314,6 @@ impl App {
                     (Kind::Dir, false, _) => ("󰉋", c.accent),
                     _ => ("󰈔", c.muted),
                 };
-                let glyph = if busy_with(&self.busy, id) { ("󰔟", c.red) } else { glyph };
                 let fraction = node.size as f32 / total as f32;
                 let note = match self.change_note(tree, id) {
                     Some(note) => note,
@@ -1366,7 +1406,7 @@ impl App {
                 let folder = parent.strip_prefix(&base).unwrap_or(&parent).trim_start_matches('/');
                 let detail = if folder.is_empty() { String::new() } else { format!("in {folder}") };
                 let fraction = node.size as f32 / total as f32;
-                let glyph = if busy_with(&self.busy, id) { ("󰔟", c.red) } else { ("󰈔", c.muted) };
+                let glyph = ("󰈔", c.muted);
                 let note = (format!("{:.1}%", 100.0 * fraction), c.disabled);
                 let response = self.row(ui, Some(id), glyph, &tree.name(id), Some(&detail), &human(node.size), note, None, hovered == Some(id));
                 if response.hovered() {
@@ -1516,10 +1556,26 @@ impl App {
         if self.denied > 0 && live.is_none() {
             text += &format!(" · {} folders unreadable", count(self.denied as u64));
         }
+        let mut left = status.left() + 12.0;
         if !self.busy.is_empty() {
-            text += if self.busy.iter().any(|b| b.1 == Op::Delete) { " · deleting…" } else { " · moving to the trash…" };
+            // Removing: a spinner and what, before the rest; a bar running
+            // along the top of the status line.
+            let delete = self.busy.iter().any(|b| b.1 == Op::Delete);
+            let color = if delete { c.red } else { c.accent };
+            let time = painter.ctx().input(|i| i.time);
+            running_bar(painter, Rect::from_min_size(status.min, vec2(status.width(), 2.0)), color, time);
+            spinner(painter, pos2(left + 6.0, status.center().y), 5.5, color, time);
+            left += 20.0;
+            let bytes: u64 = self.busy.iter().filter(|b| tree.is_live(b.0)).map(|b| tree.node(b.0).size).sum();
+            let mut what = format!("{} {} · {}…", if delete { "Deleting" } else { "Moving to the trash" }, counted(self.busy.len() as u64, "item", "items"), human(bytes));
+            if let Some(batch) = &self.batch {
+                let total = batch.left + batch.done + batch.failed.len();
+                what += &format!(" ({} of {total} done)", batch.done + batch.failed.len());
+            }
+            let r = painter.text(pos2(left, status.center().y), Align2::LEFT_CENTER, what, bold(pt(7.5)), color);
+            left = r.right() + 12.0;
         }
-        painter.text(pos2(status.left() + 12.0, status.center().y), Align2::LEFT_CENTER, text, FontId::proportional(pt(7.5)), c.muted);
+        painter.text(pos2(left, status.center().y), Align2::LEFT_CENTER, text, FontId::proportional(pt(7.5)), c.muted);
         if let Some((message, error, since)) = &self.message
             && since.elapsed() < Duration::from_secs(8)
         {
@@ -1653,6 +1709,23 @@ fn without_nested(tree: &Tree, ids: &[Id]) -> Vec<Id> {
 /// "+1.2 GiB", "−300 MiB".
 fn signed(delta: i64) -> String {
     format!("{}{}", if delta >= 0 { "+" } else { "−" }, human(delta.unsigned_abs()))
+}
+
+/// A turning arc, for work going on.
+fn spinner(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32, time: f64) {
+    let start = (time * 6.0) as f32 % std::f32::consts::TAU;
+    let points = (0..=20).map(|i| start + i as f32 / 20.0 * 4.4).map(|a| center + vec2(a.cos(), a.sin()) * radius).collect();
+    painter.add(egui::Shape::line(points, Stroke::new(2.0, color)));
+}
+
+/// A stretch of `color` running along `track` (how long it takes is not
+/// known).
+fn running_bar(painter: &egui::Painter, track: Rect, color: Color32, time: f64) {
+    painter.rect_filled(track, 1.0, color.gamma_multiply(0.2));
+    let width = track.width() * 0.3;
+    let x = (time * 0.8).fract() as f32 * (track.width() + width) - width;
+    let run = Rect::from_min_max(pos2(track.left() + x.max(0.0), track.top()), pos2(track.left() + (x + width).min(track.width()), track.bottom()));
+    painter.rect_filled(run, 1.0, color);
 }
 
 fn busy_with(busy: &[(Id, Op)], id: Id) -> bool {
