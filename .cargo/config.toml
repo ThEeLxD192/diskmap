@@ -1,0 +1,3 @@
+# Builds use a few cores so the desktop stays responsive.
+[build]
+jobs = 4
