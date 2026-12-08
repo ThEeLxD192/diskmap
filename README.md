@@ -89,9 +89,10 @@ several at once), the tabs' figures and the history file.
 On GitHub: **Actions → Publish Release → Run workflow**, and choose
 `patch` (0.1.0 → 0.1.1), `minor` (→ 0.2.0) or `major` (→ 1.0.0).
 
-The workflow (`.github/workflows/release.yml`) raises the version in
-Cargo.toml and Cargo.lock (`scripts/bump-version.sh`), builds and tests
-both programs with it (`build.yml`, the same build every push gets), then
+The workflow (`.github/workflows/release.yml`, through the shared
+[shared-rust-workflows](https://github.com/ThEeLxD192/shared-rust-workflows))
+raises the version in Cargo.toml and Cargo.lock, builds and tests both
+programs with it (the same build every push gets, `build.yml`), then
 pushes the `chore(release): vX.Y.Z` commit with its tag and publishes the
 release with `diskmap-x86_64-linux`, `diskmap-x86_64-windows.exe` and
 `SHA256SUMS`. After it, `git pull` brings the version commit.

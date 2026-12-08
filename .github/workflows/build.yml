@@ -1,9 +1,6 @@
-# Lints (Clippy, warnings are errors), tests and builds diskmap on Linux
-# and Windows on every push to main and every pull request. release.yml calls it too, with the new version
-# applied, to build the programs it publishes.
-#
-# diskmap uses its sibling crates by path (../egui-theme, ../egui-wayland),
-# so they are checked out beside it, as on the machine it is written on.
+# CI: lints (Clippy, warnings are errors), tests and builds diskmap
+# on Linux and Windows, on every push to main and every pull request, with the
+# shared workflow (github.com/ThEeLxD192/shared-rust-workflows).
 
 name: Build
 
@@ -12,94 +9,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      release_type:
-        description: "patch, minor or major: build with that version applied"
-        type: string
-        default: ""
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: Linux
-            os: ubuntu-latest
-            binary: diskmap
-            asset: diskmap-x86_64-linux
-          - platform: Windows
-            os: windows-latest
-            binary: diskmap.exe
-            asset: diskmap-x86_64-windows.exe
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout diskmap
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: diskmap
-      - name: Checkout egui-theme
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ThEeLxD192/egui-theme
-          path: egui-theme
-      - name: Checkout egui-wayland
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ThEeLxD192/egui-wayland
-          path: egui-wayland
-
-      - name: Apply candidate version
-        if: inputs.release_type != ''
-        shell: bash
-        run: diskmap/scripts/bump-version.sh "${{ inputs.release_type }}"
-
-      - name: Linux libraries
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libssl-dev pkg-config
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: stable
-          components: clippy
-
-      # Only pushes to main refresh the cache, so pull requests never evict it.
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: diskmap
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # On both systems: only Windows sees the cfg(windows) code.
-      - name: Clippy
-        shell: bash
-        run: |
-          cargo clippy --release --locked --all-targets --manifest-path diskmap/Cargo.toml -- -D warnings
-          cargo clippy --release --all-targets --manifest-path egui-theme/Cargo.toml -- -D warnings
-
-      - name: Test
-        shell: bash
-        run: |
-          cargo test --release --locked --manifest-path diskmap/Cargo.toml
-          cargo test --release --manifest-path egui-theme/Cargo.toml
-
-      - name: Build
-        run: cargo build --release --locked --manifest-path diskmap/Cargo.toml
-
-      - name: Name it for the release
-        shell: bash
-        run: cp "diskmap/target/release/${{ matrix.binary }}" "${{ matrix.asset }}"
-
-      - name: Upload program
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
-          if-no-files-found: error
-          retention-days: 30
+    uses: ThEeLxD192/shared-rust-workflows/.github/workflows/rust-build.yml@v1
+    with:
+      binaries: diskmap
+      windows: true
+      siblings: egui-theme egui-wayland
+      apt_packages: "libwayland-dev libxkbcommon-dev pkg-config libssl-dev"
