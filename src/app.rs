@@ -299,14 +299,40 @@ impl App {
         app
     }
 
-    /// Asks GitHub for a newer release, in the background. Offline or no
-    /// release: nothing shows.
+    /// Asks GitHub for a newer release now and again every
+    /// `update::RECHECK` while the app is open, in the background, so a
+    /// release published after the start shows too. Offline or no release:
+    /// nothing shows.
     pub fn check_for_updates(&self) {
         let (state, wake) = (self.update.clone(), self.wake.clone());
-        std::thread::spawn(move || match update::check() {
+        std::thread::spawn(move || {
+            loop {
+                Self::check_once(&state, &wake);
+                std::thread::sleep(update::RECHECK);
+            }
+        });
+    }
+
+    /// One check, unless an update is already downloading, installed or
+    /// failed (the button waits for a click then). A newer release replaces
+    /// one already offered.
+    fn check_once(state: &Mutex<update::State>, wake: &Wake) {
+        if !matches!(*state.lock().unwrap(), update::State::Idle | update::State::Available(_)) {
+            return;
+        }
+        match update::check() {
             Ok(Some(release)) => {
-                *state.lock().unwrap() = update::State::Available(release);
-                wake();
+                let mut current = state.lock().unwrap();
+                let changed = match &*current {
+                    update::State::Idle => true,
+                    update::State::Available(offered) => offered.version != release.version,
+                    _ => false,
+                };
+                if changed {
+                    *current = update::State::Available(release);
+                    drop(current);
+                    wake();
+                }
             }
             Ok(None) => {}
             Err(e) => {
@@ -314,7 +340,7 @@ impl App {
                     log::info!("update check: {e}");
                 }
             }
-        });
+        }
     }
 
     /// Shows the update button as after a download (for `--snapshot`).
@@ -424,8 +450,10 @@ impl App {
                 self.quit = true;
             }
             update::State::Failed(_) => {
+                // Retry now; the periodic check keeps running on its own.
                 *self.update.lock().unwrap() = update::State::Idle;
-                self.check_for_updates();
+                let (state, wake) = (self.update.clone(), self.wake.clone());
+                std::thread::spawn(move || Self::check_once(&state, &wake));
             }
             _ => {}
         }

@@ -1,14 +1,15 @@
 //! Updates from the GitHub releases of the repository.
 //!
-//! On start the app asks GitHub for the latest release, in the background.
+//! On start, and every `RECHECK` while open, the app asks GitHub for the
+//! latest release, in the background.
 //! If its version is newer than this one, the app offers it; installing
 //! downloads this system's file from the release (`ASSET`), checks it
 //! against the release's SHA-256 list, puts it in place of the running
 //! program (`self-replace`: safe on Windows too, where a running .exe
 //! cannot be overwritten) and offers to restart.
 //!
-//! Releases are made by the GitHub workflow (`.github/workflows/build.yml`)
-//! when a `v*` tag is pushed. A local build is never replaced by an older
+//! Releases are made by the "Publish Release" workflow
+//! (`.github/workflows/release.yml`), run by hand. A local build is never replaced by an older
 //! or equal release.
 
 use std::io::Read;
@@ -21,6 +22,9 @@ pub const ASSET: &str = "diskmap-x86_64-windows.exe";
 #[cfg(not(windows))]
 pub const ASSET: &str = "diskmap-x86_64-linux";
 const CHECKSUMS: &str = "SHA256SUMS";
+/// How often an open app asks again: two requests an hour, well inside
+/// GitHub's 60 an hour for unauthenticated clients.
+pub const RECHECK: Duration = Duration::from_secs(30 * 60);
 /// More than any build of this program will ever weigh.
 const MAX_SIZE: u64 = 200 << 20;
 
