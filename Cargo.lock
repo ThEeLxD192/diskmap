@@ -567,14 +567,12 @@ dependencies = [
  "env_logger",
  "log",
  "rayon",
+ "release-updater",
  "rustix 1.1.6",
- "self-replace",
  "serde_json",
- "sha2",
  "smithay-client-toolkit",
  "tempfile",
  "trash",
- "ureq",
  "windows-sys 0.61.2",
 ]
 
@@ -2471,6 +2469,16 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "release-updater"
+version = "0.1.0"
+dependencies = [
+ "self-replace",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
 
 [[package]]
 name = "renderdoc-sys"

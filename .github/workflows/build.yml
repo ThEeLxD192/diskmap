@@ -19,5 +19,5 @@ jobs:
     with:
       binaries: diskmap
       windows: true
-      siblings: egui-theme egui-wayland
+      siblings: egui-theme egui-wayland release-updater
       apt_packages: "libwayland-dev libxkbcommon-dev pkg-config libssl-dev"

@@ -12,13 +12,9 @@ egui-theme = { path = "../egui-theme" }
 rayon = "1"
 log = "0.4"
 env_logger = "0.11"
-
-# Updates from the GitHub releases
-# The system's TLS (SChannel on Windows, OpenSSL on Linux): nothing to build.
-ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
 serde_json = "1"
-sha2 = "0.10"
-self-replace = "1"
+# Updates from the GitHub releases (shared with the bar)
+release-updater = { path = "../release-updater" }
 
 # Linux: egui on Wayland, the engine shared with launcher, stickynotes and
 # notifications

@@ -55,9 +55,11 @@ check, swap, restart); `DISKMAP_NO_UPDATE=1` turns that off.
 ## Building
 
 It uses its sibling crates by path: clone
-[egui-theme](https://github.com/ThEeLxD192/egui-theme) and
-[egui-wayland](https://github.com/ThEeLxD192/egui-wayland) beside it (the
-second only builds on Linux, but Cargo wants it there on Windows too).
+[egui-theme](https://github.com/ThEeLxD192/egui-theme),
+[egui-wayland](https://github.com/ThEeLxD192/egui-wayland) and
+[release-updater](https://github.com/ThEeLxD192/release-updater) beside it
+(egui-wayland only builds on Linux, but Cargo wants it there on Windows
+too).
 
 What depends on the system is in `src/sys/` (`linux.rs`, `windows.rs`); the
 two window shells are at the end of `src/main.rs`.

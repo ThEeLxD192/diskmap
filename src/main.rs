@@ -30,10 +30,12 @@ use std::sync::Arc;
 
 #[cfg(unix)]
 const USAGE: &str = "usage: diskmap [folder]
+       diskmap --version
        diskmap --check-update
        diskmap --snapshot <file.png> [folder [view] [--at x,y]]";
 #[cfg(windows)]
 const USAGE: &str = "usage: diskmap [folder]
+       diskmap --version
        diskmap --check-update";
 
 #[cfg(unix)]
@@ -50,11 +52,14 @@ fn main() {
         println!("{USAGE}");
         return;
     }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("diskmap {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.first().map(String::as_str) == Some("--check-update") {
         match update::check() {
             Ok(Some(release)) => println!("{} available (this is {})", release.version, env!("CARGO_PKG_VERSION")),
             Ok(None) => println!("up to date ({})", env!("CARGO_PKG_VERSION")),
-            Err(e) if e.is_empty() => println!("no release published yet"),
             Err(e) => {
                 eprintln!("diskmap: {e}");
                 std::process::exit(1);
